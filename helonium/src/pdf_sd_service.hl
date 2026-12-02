@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+// Hexagonal PdfSdService: orchestrates extract, stitch, unstitch, and inject pipelines.
+
+#[capabilities(pure)]
+
+use domain::deserializer::*;
+use domain::pipeline::*;
+use domain::serializer::*;
+use domain::stitcher::*;
+use ports::pdf_ports::*;
+
+pub service PdfSdService {
+    inject store: &mut PdfDocumentStorePort,
+    inject stitcher: &StitchingPort,
+}
+
+impl PdfSdService {
+    pub fn extract_pdf_structure(&mut self, pdf_path: str, struct_out_path: str) -> Result<str, str>
+        requires pdf_path.len() > 0 && struct_out_path.len() > 0 {
+        let doc_res = self.store.read_structure(pdf_path);
+        if doc_res.is_err() {
+            return Result::<str, str>::Err("Failed to read source PDF at " + pdf_path);
+        }
+        let doc = doc_res.unwrap_or(PdfStructure::new("1.4"));
+        let dec_res = PdfDeserializer::deserialize(doc);
+        if dec_res.is_err() {
+            return Result::<str, str>::Err("Failed to deserialize PDF streams");
+        }
+        let outcome = dec_res.unwrap_or(DeserializeOutcome { structure: PdfStructure::new("1.4"), slots: Vec::<DataSlot>::new() });
+        let write_res = self.store.write_structure(struct_out_path, &outcome.structure);
+        if write_res.is_err() {
+            return Result::<str, str>::Err("Failed to persist structure at " + struct_out_path);
+        }
+        Result::<str, str>::Ok(data_slots_to_json(outcome.slots))
+    }
+
+    pub fn inject_pdf_data(&mut self, struct_path: str, json_data: str, output_path: str) -> Result<bool, str>
+        requires struct_path.len() > 0 && output_path.len() > 0 {
+        let slots_res = data_slots_from_json(json_data);
+        if slots_res.is_err() {
+            return Result::<bool, str>::Err("Invalid DataSlot JSON payload");
+        }
+        let slots = slots_res.unwrap_or(Vec::<DataSlot>::new());
+        let doc_res = self.store.read_structure(struct_path);
+        if doc_res.is_err() {
+            return Result::<bool, str>::Err("Structure not found at " + struct_path);
+        }
+        let doc = doc_res.unwrap_or(PdfStructure::new("1.4"));
+        let ser_res = PdfSerializer::serialize(doc, slots);
+        if ser_res.is_err() {
+            return Result::<bool, str>::Err("Failed to serialize modified PDF");
+        }
+        let updated = ser_res.unwrap_or(PdfStructure::new("1.4"));
+        let write_res = self.store.write_structure(output_path, &updated);
+        if write_res.is_err() {
+            return Result::<bool, str>::Err("Failed to write output PDF at " + output_path);
+        }
+        Result::<bool, str>::Ok(true)
+    }
+
+    pub fn stitch_extracted(&self, json_data: str) -> Result<Vec<StitchedGroup>, str> {
+        let slots_res = data_slots_from_json(json_data);
+        if slots_res.is_err() {
+            return Result::<Vec<StitchedGroup>, str>::Err("Cannot stitch invalid DataSlot JSON");
+        }
+        let slots = slots_res.unwrap_or(Vec::<DataSlot>::new());
+        Result::<Vec<StitchedGroup>, str>::Ok(self.stitcher.stitch_slots(slots))
+    }
+
+    pub fn unstitch_for_injection(&self, groups: Vec<StitchedGroup>) -> str {
+        let slots = self.stitcher.unstitch_groups(groups);
+        data_slots_to_json(slots)
+    }
+}

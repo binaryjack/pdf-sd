@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: Apache-2.0
+// Pure PDF content-stream parser and string encoder/decoder for Tj, TJ, BDC, and EMC.
+
+#[capabilities(pure)]
+
+use domain::pdf_lexer::*;
+
+fn append_operand(operands: str, tok: str) -> str {
+    if operands.len() == 0 {
+        return tok;
+    }
+    operands + " " + tok
+}
+
+pub fn parse_content_operations(stream_text: str) -> Vec<PdfOperation> {
+    let buf = Bytes::from_str(stream_text);
+    let mut ops = Vec::<PdfOperation>::new();
+    let mut operands = "";
+    let mut i = skip_ws_and_comments(&buf, 0);
+    while i < buf.len() {
+        let end = scan_token_end(&buf, i);
+        let tok = buf.slice(i, end).to_utf8();
+        if is_operator_word(tok) {
+            let is_bdc = tok == "BDC" && operands.contains("CodernicSlot");
+            ops.push(PdfOperation::new(tok, operands, is_bdc));
+            operands = "";
+        } else {
+            operands = append_operand(operands, tok);
+        }
+        i = skip_ws_and_comments(&buf, end);
+    }
+    ops
+}
+
+fn decode_escape_byte(nxt: i64) -> i64 {
+    if nxt == 110 {
+        return 10;
+    }
+    if nxt == 114 {
+        return 13;
+    }
+    if nxt == 116 {
+        return 9;
+    }
+    nxt
+}
+
+pub fn decode_pdf_literal_string(raw: str) -> str {
+    let buf = Bytes::from_str(raw);
+    if buf.len() < 2 || buf.get(0) != 40 || buf.get(buf.len() - 1) != 41 {
+        return raw;
+    }
+    let mut out = Bytes::with_capacity(buf.len());
+    let mut i: i64 = 1;
+    let limit = buf.len() - 1;
+    while i < limit {
+        let b = buf.get(i);
+        if b == 92 && i + 1 < limit {
+            out.push(decode_escape_byte(buf.get(i + 1)));
+            i = i + 2;
+        } else {
+            out.push(b);
+            i = i + 1;
+        }
+    }
+    out.to_utf8()
+}
+
+pub fn encode_pdf_literal_string(text: str) -> str {
+    let buf = Bytes::from_str(text);
+    let mut out = Bytes::with_capacity(buf.len() + 2);
+    out.push(40);
+    let mut i: i64 = 0;
+    while i < buf.len() {
+        let b = buf.get(i);
+        if b == 40 || b == 41 || b == 92 {
+            out.push(92);
+            out.push(b);
+        } else if b == 10 {
+            out.push(92);
+            out.push(110);
+        } else if b == 13 {
+            out.push(92);
+            out.push(114);
+        } else if b == 9 {
+            out.push(92);
+            out.push(116);
+        } else {
+            out.push(b);
+        }
+        i = i + 1;
+    }
+    out.push(41);
+    out.to_utf8()
+}
+
+pub fn decode_tj_array_text(arr_raw: str) -> str {
+    let buf = Bytes::from_str(arr_raw);
+    let mut out = "";
+    let mut i: i64 = 0;
+    while i < buf.len() {
+        if buf.get(i) == 40 {
+            let end = scan_lit_string_end(&buf, i);
+            out = out + decode_pdf_literal_string(buf.slice(i, end).to_utf8());
+            i = end;
+        } else {
+            i = i + 1;
+        }
+    }
+    out
+}
+
+pub fn encode_content_operations(ops: Vec<PdfOperation>) -> str {
+    if ops.len() == 0 {
+        return "";
+    }
+    let first = ops.get(0);
+    let mut out = if first.operand_raw.len() == 0 {
+        first.operator
+    } else {
+        first.operand_raw + " " + first.operator
+    };
+    let mut i: i64 = 1;
+    while i < ops.len() {
+        let item = ops.get(i);
+        let line = if item.operand_raw.len() == 0 {
+            item.operator
+        } else {
+            item.operand_raw + " " + item.operator
+        };
+        out = out + "\n" + line;
+        i = i + 1;
+    }
+    out
+}

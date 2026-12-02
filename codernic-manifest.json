@@ -1,0 +1,23 @@
+{
+  "schema": "https://codernic.dev/schemas/cpk-v1.json",
+  "name": "@codernic/pdf-sd",
+  "version": "0.1.0",
+  "package_type": "software-package",
+  "authors": [
+    "Codernic AI Engineering"
+  ],
+  "license": "Proprietary",
+  "layers": {
+    "backend": {
+      "crate_name": "core-engine",
+      "language": "rust",
+      "entry": "core-engine/Cargo.toml",
+      "kind": "crate"
+    },
+    "helonium": {
+      "language": "helonium",
+      "entry": "helonium/src/pdf_sd_service.hl",
+      "kind": "source"
+    }
+  }
+}

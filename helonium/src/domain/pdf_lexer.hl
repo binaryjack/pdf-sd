@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: Apache-2.0
+// Pure PDF content-stream token lexer and PdfOperation descriptor.
+
+#[capabilities(pure)]
+
+#[derive(Copy)]
+pub struct PdfOperation {
+    pub operator: str,
+    pub operand_raw: str,
+    pub is_codernic_bdc: bool,
+}
+
+impl PdfOperation {
+    pub fn new(operator: str, operand_raw: str, is_codernic_bdc: bool) -> PdfOperation {
+        PdfOperation { operator: operator, operand_raw: operand_raw, is_codernic_bdc: is_codernic_bdc }
+    }
+}
+
+pub fn pdf_is_ws(b: i64) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+pub fn pdf_is_delim(b: i64) -> bool {
+    pdf_is_ws(b) || b == 40 || b == 41 || b == 60 || b == 62 || b == 91 || b == 93 || b == 47 || b == 37
+}
+
+pub fn skip_ws_and_comments(buf: &Bytes, idx_in: i64) -> i64 {
+    let mut i = idx_in;
+    while i < buf.len() {
+        let b = buf.get(i);
+        if pdf_is_ws(b) {
+            i = i + 1;
+        } else if b == 37 {
+            while i < buf.len() && buf.get(i) != 10 && buf.get(i) != 13 {
+                i = i + 1;
+            }
+        } else {
+            return i;
+        }
+    }
+    i
+}
+
+pub fn scan_lit_string_end(buf: &Bytes, start: i64) -> i64 {
+    let mut i = start + 1;
+    let mut depth: i64 = 1;
+    let mut esc = false;
+    while i < buf.len() && depth > 0 {
+        let b = buf.get(i);
+        if esc {
+            esc = false;
+        } else if b == 92 {
+            esc = true;
+        } else if b == 40 {
+            depth = depth + 1;
+        } else if b == 41 {
+            depth = depth - 1;
+        }
+        i = i + 1;
+    }
+    i
+}
+
+fn scan_bracket_end(buf: &Bytes, start: i64, open_ch: i64, close_ch: i64) -> i64 {
+    let mut i = start;
+    let mut depth: i64 = 0;
+    while i < buf.len() {
+        let b = buf.get(i);
+        if b == 40 {
+            i = scan_lit_string_end(buf, i);
+        } else {
+            if b == open_ch {
+                depth = depth + 1;
+            } else if b == close_ch {
+                depth = depth - 1;
+            }
+            i = i + 1;
+            if depth <= 0 {
+                return i;
+            }
+        }
+    }
+    buf.len()
+}
+
+pub fn scan_token_end(buf: &Bytes, start: i64) -> i64 {
+    let b = buf.get(start);
+    if b == 40 {
+        return scan_lit_string_end(buf, start);
+    }
+    if b == 91 {
+        return scan_bracket_end(buf, start, 91, 93);
+    }
+    if b == 60 {
+        if start + 1 < buf.len() && buf.get(start + 1) == 60 {
+            return scan_bracket_end(buf, start, 60, 62);
+        }
+        let mut j = start + 1;
+        while j < buf.len() && buf.get(j) != 62 {
+            j = j + 1;
+        }
+        if j < buf.len() {
+            return j + 1;
+        }
+        return buf.len();
+    }
+    let mut i = start;
+    if b == 47 {
+        i = start + 1;
+    }
+    while i < buf.len() && !pdf_is_delim(buf.get(i)) {
+        i = i + 1;
+    }
+    i
+}
+
+pub fn is_operator_word(tok: str) -> bool {
+    if tok.len() == 0 {
+        return false;
+    }
+    if tok == "true" || tok == "false" || tok == "null" {
+        return false;
+    }
+    let b = Bytes::from_str(tok).get(0);
+    if pdf_is_delim(b) || b == 43 || b == 45 || b == 46 {
+        return false;
+    }
+    if b >= 48 && b <= 57 {
+        return false;
+    }
+    true
+}

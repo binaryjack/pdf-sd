@@ -1,0 +1,19 @@
+{
+  "name": "pdf-sd",
+  "version": "0.1.0",
+  "description": "Helonium v2.0 dual-stack mirror of pdf-sd core-engine (PDF deserializer, serializer, stitcher, heuristic strategy, pipeline)",
+  "capabilities": ["pure"],
+  "exports": [
+    "ports/pdf_ports",
+    "domain/pipeline",
+    "domain/strategy",
+    "domain/stitcher",
+    "domain/heuristic",
+    "domain/pdf_lexer",
+    "domain/pdf_codec",
+    "domain/deserializer",
+    "domain/serializer",
+    "adapters/in_memory_pdf_store",
+    "pdf_sd_service"
+  ]
+}

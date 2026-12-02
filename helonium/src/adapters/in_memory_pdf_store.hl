@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+// In-memory adapters for PdfDocumentStorePort and StitchingPort.
+
+#[capabilities(pure)]
+
+use domain::heuristic::*;
+use domain::pipeline::*;
+use domain::stitcher::*;
+use domain::strategy::*;
+use ports::pdf_ports::*;
+
+pub struct InMemoryPdfStore {
+    files: Map<str, str>,
+    pub written_paths: Vec<str>,
+}
+
+pub struct HeuristicStitchingAdapter {
+    stitcher: HeuristicStitcher,
+}
+
+impl InMemoryPdfStore {
+    pub fn new() -> InMemoryPdfStore {
+        InMemoryPdfStore { files: Map::<str, str>::new(), written_paths: Vec::<str>::new() }
+    }
+
+    pub fn seed_structure(&mut self, path: str, doc: &PdfStructure)
+        requires path.len() > 0 {
+        self.files.insert(path, encode_structure_json(doc));
+    }
+}
+
+impl PdfDocumentStorePort for InMemoryPdfStore {
+    pub fn read_structure(&self, path: str) -> Result<PdfStructure, str> {
+        if !self.files.contains_key(path) {
+            return Result::<PdfStructure, str>::Err("PDF structure not found at " + path);
+        }
+        decode_structure_json(self.files.get(path).unwrap_or(""))
+    }
+
+    pub fn write_structure(&mut self, path: str, doc: &PdfStructure) -> Result<(), str> {
+        self.files.insert(path, encode_structure_json(doc));
+        self.written_paths.push(path);
+        Result::<(), str>::Ok(())
+    }
+
+    pub fn exists(&self, path: str) -> bool {
+        self.files.contains_key(path)
+    }
+}
+
+impl HeuristicStitchingAdapter {
+    pub fn new() -> HeuristicStitchingAdapter {
+        HeuristicStitchingAdapter { stitcher: HeuristicStitcher::new() }
+    }
+}
+
+impl StitchingPort for HeuristicStitchingAdapter {
+    pub fn stitch_slots(&self, slots: Vec<DataSlot>) -> Vec<StitchedGroup> {
+        self.stitcher.stitch(slots)
+    }
+
+    pub fn unstitch_groups(&self, groups: Vec<StitchedGroup>) -> Vec<DataSlot> {
+        self.stitcher.unstitch(groups)
+    }
+
+    pub fn active_strategy(&self) -> PdfStrategyKind {
+        PdfStrategyKind::Text
+    }
+}
+
+fn encode_structure_json(doc: &PdfStructure) -> str {
+    let mut root = json::object();
+    root.set_str("version", doc.version);
+    let mut arr = json::array();
+    let mut i: i64 = 0;
+    while i < doc.objects.len() {
+        let obj = doc.objects.get(i);
+        let mut entry = json::object();
+        entry.set_i64("obj_num", obj.object_id.obj_num);
+        entry.set_i64("gen_num", obj.object_id.gen_num);
+        entry.set_str("raw_content", obj.raw_content);
+        entry.set_bool("is_compressed", obj.is_compressed);
+        arr.push_json(entry);
+        i = i + 1;
+    }
+    root.set_str("objects_json", arr.stringify());
+    root.stringify()
+}
+
+fn decode_structure_json(raw: str) -> Result<PdfStructure, str> {
+    let doc = json::parse(raw);
+    if !doc.is_valid() {
+        return Result::<PdfStructure, str>::Err("Corrupt PDF structure JSON");
+    }
+    let version = doc.get_str("version");
+    if version.len() == 0 {
+        return Result::<PdfStructure, str>::Err("Missing PDF version in structure");
+    }
+    let mut out = PdfStructure::new(version);
+    let arr = json::parse(doc.get_str("objects_json"));
+    let mut i: i64 = 0;
+    while i < arr.len() {
+        let item = arr.at(i);
+        let oid = ObjectId::new(item.get_i64("obj_num"), item.get_i64("gen_num"));
+        out.add_object(PdfStreamObject::new(oid, item.get_str("raw_content"), item.get_bool("is_compressed")));
+        i = i + 1;
+    }
+    Result::<PdfStructure, str>::Ok(out)
+}

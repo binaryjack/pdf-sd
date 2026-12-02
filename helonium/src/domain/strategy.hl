@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+// Pure PDF strategy classification and strategy descriptor models.
+
+#[capabilities(pure)]
+
+#[derive(Copy)]
+pub struct TextStrategy {
+    pub preserve_kerning: bool,
+}
+
+#[derive(Copy)]
+pub struct GraphicsStrategy {
+    pub track_paths: bool,
+}
+
+#[derive(Copy)]
+pub struct MetadataStrategy {
+    pub include_xmp: bool,
+}
+
+#[derive(Copy)]
+pub enum PdfStrategyKind {
+    Text,
+    Graphics,
+    Metadata,
+}
+
+impl PdfStrategyKind {
+    pub fn label(&self) -> str {
+        match self {
+            PdfStrategyKind::Text => "text",
+            PdfStrategyKind::Graphics => "graphics",
+            PdfStrategyKind::Metadata => "metadata",
+        }
+    }
+
+    pub fn supports_slots(&self) -> bool {
+        match self {
+            PdfStrategyKind::Text => true,
+            PdfStrategyKind::Graphics => false,
+            PdfStrategyKind::Metadata => true,
+        }
+    }
+
+    pub fn from_label(raw: str) -> Option<PdfStrategyKind> {
+        if raw == "text" {
+            return Option::<PdfStrategyKind>::Some(PdfStrategyKind::Text);
+        }
+        if raw == "graphics" {
+            return Option::<PdfStrategyKind>::Some(PdfStrategyKind::Graphics);
+        }
+        if raw == "metadata" {
+            return Option::<PdfStrategyKind>::Some(PdfStrategyKind::Metadata);
+        }
+        Option::<PdfStrategyKind>::None
+    }
+}

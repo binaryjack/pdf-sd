@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+// Pure HeuristicStitcher strategy: groups DataSlots by ObjectId and redistributes text.
+
+#[capabilities(pure)]
+
+use domain::pipeline::*;
+use domain::stitcher::*;
+
+pub struct HeuristicStitcher {
+    pub pad_char: str,
+}
+
+impl HeuristicStitcher {
+    pub fn new() -> HeuristicStitcher {
+        HeuristicStitcher { pad_char: " " }
+    }
+
+    pub fn stitch(&self, slots: Vec<DataSlot>) -> Vec<StitchedGroup> {
+        let mut groups = Vec::<StitchedGroup>::new();
+        if slots.len() == 0 {
+            return groups;
+        }
+        let mut current = StitchedGroup::new(0, slots.get(0));
+        let mut group_id: i64 = 0;
+        let mut i: i64 = 1;
+        while i < slots.len() {
+            let slot = slots.get(i);
+            let prev = current.slots.get(current.slots.len() - 1);
+            if prev.object_id.equals(&slot.object_id) {
+                current.append_slot(slot);
+            } else {
+                groups.push(current);
+                group_id = group_id + 1;
+                current = StitchedGroup::new(group_id, slot);
+            }
+            i = i + 1;
+        }
+        groups.push(current);
+        groups
+    }
+
+    pub fn unstitch(&self, mut groups: Vec<StitchedGroup>) -> Vec<DataSlot> {
+        let mut final_slots = Vec::<DataSlot>::new();
+        while groups.len() > 0 {
+            let group = groups.remove(0);
+            let mut cursor: i64 = 0;
+            let mut s_idx: i64 = 0;
+            while s_idx < group.slots.len() {
+                let mut slot = group.slots.get(s_idx);
+                let slot_len = utf8_char_count(slot.content);
+                let taken = utf8_take_chars(group.full_text, cursor, slot_len);
+                cursor = cursor + slot_len;
+                slot.content = pad_spaces(taken, slot_len, self.pad_char);
+                final_slots.push(slot);
+                s_idx = s_idx + 1;
+            }
+        }
+        final_slots
+    }
+}
+
+fn is_utf8_lead(b: i64) -> bool {
+    b < 128 || b >= 192
+}
+
+pub fn utf8_char_count(s: str) -> i64 {
+    let buf = Bytes::from_str(s);
+    let mut count: i64 = 0;
+    let mut i: i64 = 0;
+    while i < buf.len() {
+        if is_utf8_lead(buf.get(i)) {
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    count
+}
+
+fn utf8_byte_offset(buf: &Bytes, char_idx: i64) -> i64 {
+    if char_idx <= 0 {
+        return 0;
+    }
+    let mut seen: i64 = 0;
+    let mut i: i64 = 0;
+    while i < buf.len() {
+        if is_utf8_lead(buf.get(i)) {
+            if seen == char_idx {
+                return i;
+            }
+            seen = seen + 1;
+        }
+        i = i + 1;
+    }
+    buf.len()
+}
+
+pub fn utf8_take_chars(s: str, char_offset: i64, count: i64) -> str {
+    if count <= 0 {
+        return "";
+    }
+    let buf = Bytes::from_str(s);
+    let start_b = utf8_byte_offset(&buf, char_offset);
+    let end_b = utf8_byte_offset(&buf, char_offset + count);
+    if start_b >= end_b {
+        return "";
+    }
+    buf.slice(start_b, end_b).to_utf8()
+}
+
+fn pad_spaces(text: str, target_chars: i64, pad_unit: str) -> str {
+    let mut out = text;
+    let mut cur = utf8_char_count(out);
+    while cur < target_chars {
+        out = out + pad_unit;
+        cur = cur + 1;
+    }
+    out
+}

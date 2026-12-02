@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: Apache-2.0
+// Pure PdfSerializer: applies modified DataSlots in reverse index order and wraps with BDC/EMC.
+
+#[capabilities(pure)]
+
+use domain::pdf_codec::*;
+use domain::pdf_lexer::*;
+use domain::pipeline::*;
+
+pub struct PdfSerializer {
+}
+
+impl PdfSerializer {
+    pub fn serialize(structure: PdfStructure, slots: Vec<DataSlot>) -> Result<PdfStructure, str> {
+        if structure.version.len() == 0 {
+            return Result::<PdfStructure, str>::Err("Cannot serialize empty PdfStructure version");
+        }
+        let mut out = PdfStructure::new(structure.version);
+        let mut i: i64 = 0;
+        while i < structure.objects.len() {
+            let obj = structure.objects.get(i);
+            let oid = obj.object_id;
+            let mut raw_matched = Vec::<DataSlot>::new();
+            let mut k: i64 = 0;
+            while k < slots.len() {
+                let s = slots.get(k);
+                if s.object_id.obj_num == oid.obj_num && s.object_id.gen_num == oid.gen_num {
+                    raw_matched.push(s);
+                }
+                k = k + 1;
+            }
+            let sorted = sort_slots_desc(raw_matched);
+            out.add_object(apply_slots_to_object(obj, sorted));
+            i = i + 1;
+        }
+        Result::<PdfStructure, str>::Ok(out)
+    }
+}
+
+fn mark_used_idx(used: &Vec<bool>, target: i64) -> Vec<bool> {
+    let mut next_used = Vec::<bool>::new();
+    let mut k: i64 = 0;
+    while k < used.len() {
+        next_used.push(used.get(k) || k == target);
+        k = k + 1;
+    }
+    next_used
+}
+
+fn sort_slots_desc(slots: Vec<DataSlot>) -> Vec<DataSlot> {
+    let mut used = Vec::<bool>::new();
+    let mut i: i64 = 0;
+    while i < slots.len() {
+        used.push(false);
+        i = i + 1;
+    }
+    let mut sorted = Vec::<DataSlot>::new();
+    let mut count: i64 = 0;
+    while count < slots.len() {
+        let mut best_idx: i64 = -1;
+        let mut best_op: i64 = -1;
+        let mut j: i64 = 0;
+        while j < slots.len() {
+            let op_idx = slots.get(j).operation_index;
+            if !used.get(j) && (best_idx < 0 || op_idx > best_op) {
+                best_idx = j;
+                best_op = op_idx;
+            }
+            j = j + 1;
+        }
+        if best_idx >= 0 {
+            sorted.push(slots.get(best_idx));
+            let next_u = mark_used_idx(&used, best_idx);
+            used = next_u;
+        }
+        count = count + 1;
+    }
+    sorted
+}
+
+fn wrap_op_with_codernic_bdc(ops: Vec<PdfOperation>, idx: i64, op_name: str, op_args: str) -> Vec<PdfOperation> {
+    let mut next = Vec::<PdfOperation>::new();
+    let bdc = PdfOperation::new("BDC", "/Span << /CodernicSlot true >>", true);
+    let updated_op = PdfOperation::new(op_name, op_args, false);
+    let emc = PdfOperation::new("EMC", "", false);
+    let mut i: i64 = 0;
+    while i < ops.len() {
+        if i == idx {
+            next.push(bdc);
+            next.push(updated_op);
+            next.push(emc);
+        } else {
+            next.push(ops.get(i));
+        }
+        i = i + 1;
+    }
+    next
+}
+
+fn apply_single_slot(ops: Vec<PdfOperation>, slot: DataSlot) -> Vec<PdfOperation> {
+    if slot.operation_index < 0 || slot.operation_index >= ops.len() {
+        return ops;
+    }
+    let op = ops.get(slot.operation_index);
+    if op.operator == "Tj" {
+        let old_text = decode_pdf_literal_string(op.operand_raw);
+        if old_text == slot.content {
+            return ops;
+        }
+        let encoded = encode_pdf_literal_string(slot.content);
+        return wrap_op_with_codernic_bdc(ops, slot.operation_index, "Tj", encoded);
+    }
+    if op.operator == "TJ" {
+        let encoded = "[" + encode_pdf_literal_string(slot.content) + "]";
+        return wrap_op_with_codernic_bdc(ops, slot.operation_index, "TJ", encoded);
+    }
+    ops
+}
+
+fn apply_slots_to_object(obj: PdfStreamObject, obj_slots: Vec<DataSlot>) -> PdfStreamObject {
+    if obj_slots.len() == 0 {
+        return obj;
+    }
+    let mut ops = parse_content_operations(obj.raw_content);
+    let mut i: i64 = 0;
+    while i < obj_slots.len() {
+        let next_ops = apply_single_slot(ops, obj_slots.get(i));
+        ops = next_ops;
+        i = i + 1;
+    }
+    let encoded_stream = encode_content_operations(ops);
+    PdfStreamObject::new(obj.object_id, encoded_stream, true)
+}

@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: Apache-2.0
+// Pure PDF pipeline domain models: ObjectId, DataSlot, PdfStreamObject, PdfStructure.
+
+#[capabilities(pure)]
+
+#[derive(Copy)]
+pub struct ObjectId {
+    pub obj_num: i64,
+    pub gen_num: i64,
+}
+
+#[derive(Copy)]
+pub struct DataSlot {
+    pub object_id: ObjectId,
+    pub operation_index: i64,
+    pub content: str,
+    pub is_tagged: bool,
+}
+
+#[derive(Copy)]
+pub struct PdfStreamObject {
+    pub object_id: ObjectId,
+    pub raw_content: str,
+    pub is_compressed: bool,
+}
+
+pub struct PdfStructure {
+    pub version: str,
+    pub objects: Vec<PdfStreamObject>,
+}
+
+impl ObjectId {
+    pub fn new(obj_num: i64, gen_num: i64) -> ObjectId
+        requires obj_num >= 0 && gen_num >= 0 {
+        ObjectId { obj_num: obj_num, gen_num: gen_num }
+    }
+
+    pub fn equals(&self, other: &ObjectId) -> bool {
+        self.obj_num == other.obj_num && self.gen_num == other.gen_num
+    }
+}
+
+impl DataSlot {
+    pub fn new(object_id: ObjectId, operation_index: i64, content: str, is_tagged: bool) -> DataSlot
+        requires operation_index >= 0 {
+        DataSlot { object_id: object_id, operation_index: operation_index, content: content, is_tagged: is_tagged }
+    }
+
+    pub fn from_json(doc: &Json) -> Result<DataSlot, str> {
+        if !doc.is_valid() {
+            return Result::<DataSlot, str>::Err("Invalid JSON for DataSlot");
+        }
+        let obj_num = doc.get_i64("obj_num");
+        let gen_num = doc.get_i64("gen_num");
+        let op_idx = doc.get_i64("operation_index");
+        if obj_num < 0 || gen_num < 0 || op_idx < 0 {
+            return Result::<DataSlot, str>::Err("Negative ObjectId or operation_index in DataSlot");
+        }
+        Result::<DataSlot, str>::Ok(DataSlot { object_id: ObjectId::new(obj_num, gen_num), operation_index: op_idx, content: doc.get_str("content"), is_tagged: doc.get_bool("is_tagged") })
+    }
+}
+
+impl PdfStreamObject {
+    pub fn new(object_id: ObjectId, raw_content: str, is_compressed: bool) -> PdfStreamObject {
+        PdfStreamObject { object_id: object_id, raw_content: raw_content, is_compressed: is_compressed }
+    }
+}
+
+impl PdfStructure {
+    pub fn new(version: str) -> PdfStructure
+        requires version.len() > 0 {
+        PdfStructure { version: version, objects: Vec::<PdfStreamObject>::new() }
+    }
+
+    pub fn add_object(&mut self, obj: PdfStreamObject) {
+        self.objects.push(obj);
+    }
+
+    pub fn find_object(&self, id: ObjectId) -> Option<PdfStreamObject> {
+        let mut i: i64 = 0;
+        while i < self.objects.len() {
+            let item = self.objects.get(i);
+            if item.object_id.equals(&id) {
+                return Option::<PdfStreamObject>::Some(item);
+            }
+            i = i + 1;
+        }
+        Option::<PdfStreamObject>::None
+    }
+
+    pub fn replace_object_content(&mut self, id: ObjectId, raw_content: str, compressed: bool) -> bool {
+        let mut updated = Vec::<PdfStreamObject>::new();
+        let mut found = false;
+        let mut i: i64 = 0;
+        while i < self.objects.len() {
+            let mut item = self.objects.get(i);
+            if item.object_id.equals(&id) {
+                item = PdfStreamObject::new(id, raw_content, compressed);
+                found = true;
+            }
+            updated.push(item);
+            i = i + 1;
+        }
+        self.objects = updated;
+        found
+    }
+}
+
+pub fn data_slot_to_json(slot: DataSlot) -> Json {
+    let mut obj = json::object();
+    obj.set_i64("obj_num", slot.object_id.obj_num);
+    obj.set_i64("gen_num", slot.object_id.gen_num);
+    obj.set_i64("operation_index", slot.operation_index);
+    obj.set_str("content", slot.content);
+    obj.set_bool("is_tagged", slot.is_tagged);
+    obj
+}
+
+pub fn data_slots_to_json(slots: Vec<DataSlot>) -> str {
+    let mut arr = json::array();
+    let mut i: i64 = 0;
+    while i < slots.len() {
+        let s = slots.get(i);
+        arr.push_json(data_slot_to_json(s));
+        i = i + 1;
+    }
+    arr.stringify()
+}
+
+pub fn data_slots_from_json(raw: str) -> Result<Vec<DataSlot>, str> {
+    let parsed = json::parse(raw);
+    if !parsed.is_valid() {
+        return Result::<Vec<DataSlot>, str>::Err("Malformed JSON array for DataSlot list");
+    }
+    let mut out = Vec::<DataSlot>::new();
+    let mut i: i64 = 0;
+    while i < parsed.len() {
+        let elem = parsed.at(i);
+        let slot_res = DataSlot::from_json(&elem);
+        if slot_res.is_err() {
+            return Result::<Vec<DataSlot>, str>::Err("Invalid DataSlot element in JSON array");
+        }
+        out.push(slot_res.unwrap_or(DataSlot::new(ObjectId::new(0, 0), 0, "", false)));
+        i = i + 1;
+    }
+    Result::<Vec<DataSlot>, str>::Ok(out)
+}

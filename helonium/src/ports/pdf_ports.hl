@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+// Hexagonal ports for PDF structure persistence and stitching strategy execution.
+
+use domain::pipeline::*;
+use domain::stitcher::*;
+use domain::strategy::*;
+
+pub port PdfDocumentStorePort {
+    fn read_structure(&self, path: str) -> Result<PdfStructure, str>
+        requires path.len() > 0;
+
+    fn write_structure(&mut self, path: str, doc: &PdfStructure) -> Result<(), str>
+        requires path.len() > 0;
+
+    fn exists(&self, path: str) -> bool
+        requires path.len() > 0;
+}
+
+pub port StitchingPort {
+    fn stitch_slots(&self, slots: Vec<DataSlot>) -> Vec<StitchedGroup>;
+
+    fn unstitch_groups(&self, groups: Vec<StitchedGroup>) -> Vec<DataSlot>;
+
+    fn active_strategy(&self) -> PdfStrategyKind;
+}

@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+// Pure PdfDeserializer: extracts DataSlots and CodernicSlot BDC/EMC tag state from PDF objects.
+
+#[capabilities(pure)]
+
+use domain::pdf_codec::*;
+use domain::pipeline::*;
+
+pub struct DeserializeOutcome {
+    pub structure: PdfStructure,
+    pub slots: Vec<DataSlot>,
+}
+
+pub struct PdfDeserializer {
+}
+
+impl PdfDeserializer {
+    pub fn deserialize(structure: PdfStructure) -> Result<DeserializeOutcome, str> {
+        if structure.version.len() == 0 {
+            return Result::<DeserializeOutcome, str>::Err("PdfStructure missing version header");
+        }
+        let mut slots = Vec::<DataSlot>::new();
+        let mut i: i64 = 0;
+        while i < structure.objects.len() {
+            let obj = structure.objects.get(i);
+            let extracted = extract_slots_from_stream(obj.object_id, obj.raw_content);
+            let mut j: i64 = 0;
+            while j < extracted.len() {
+                slots.push(extracted.get(j));
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        Result::<DeserializeOutcome, str>::Ok(DeserializeOutcome { structure: structure, slots: slots })
+    }
+}
+
+fn extract_slots_from_stream(obj_id: ObjectId, raw_content: str) -> Vec<DataSlot> {
+    let mut out = Vec::<DataSlot>::new();
+    let ops = parse_content_operations(raw_content);
+    let mut in_codernic_slot = false;
+    let mut idx: i64 = 0;
+    while idx < ops.len() {
+        let op = ops.get(idx);
+        if op.operator == "BDC" {
+            if op.is_codernic_bdc {
+                in_codernic_slot = true;
+            }
+        } else if op.operator == "EMC" {
+            in_codernic_slot = false;
+        } else if op.operator == "Tj" && op.operand_raw.len() > 0 {
+            let text = decode_pdf_literal_string(op.operand_raw);
+            out.push(DataSlot::new(obj_id, idx, text, in_codernic_slot));
+        } else if op.operator == "TJ" && op.operand_raw.len() > 0 {
+            let text = decode_tj_array_text(op.operand_raw);
+            out.push(DataSlot::new(obj_id, idx, text, in_codernic_slot));
+        }
+        idx = idx + 1;
+    }
+    out
+}

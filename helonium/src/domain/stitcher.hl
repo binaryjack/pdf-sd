@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+// Pure stitching group domain model for grouping and redistributing DataSlots.
+
+#[capabilities(pure)]
+
+use domain::pipeline::*;
+
+pub struct StitchedGroup {
+    pub group_id: i64,
+    pub full_text: str,
+    pub slots: Vec<DataSlot>,
+}
+
+impl StitchedGroup {
+    pub fn new(group_id: i64, first_slot: DataSlot) -> StitchedGroup
+        requires group_id >= 0 {
+        let mut list = Vec::<DataSlot>::new();
+        list.push(first_slot);
+        StitchedGroup { group_id: group_id, full_text: first_slot.content, slots: list }
+    }
+
+    pub fn append_slot(&mut self, slot: DataSlot) {
+        self.full_text = self.full_text + slot.content;
+        self.slots.push(slot);
+    }
+
+    pub fn to_json(&self) -> Json {
+        let mut obj = json::object();
+        obj.set_i64("group_id", self.group_id);
+        obj.set_str("full_text", self.full_text);
+        let mut arr = json::array();
+        let mut i: i64 = 0;
+        while i < self.slots.len() {
+            let s = self.slots.get(i);
+            arr.push_json(data_slot_to_json(s));
+            i = i + 1;
+        }
+        obj.set_json("slots", arr);
+        obj
+    }
+}

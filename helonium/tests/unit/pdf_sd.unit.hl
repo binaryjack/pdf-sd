@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: Apache-2.0
+// Hermetic unit tests for pdf-sd Helonium v2.0 dual-stack core engine.
+
+#[capabilities(pure)]
+
+use adapters::in_memory_pdf_store::*;
+use domain::deserializer::*;
+use domain::heuristic::*;
+use domain::pdf_codec::*;
+use domain::pipeline::*;
+use domain::serializer::*;
+use domain::stitcher::*;
+use domain::strategy::*;
+use pdf_sd_service::*;
+
+fn build_sample_pdf() -> PdfStructure {
+    let mut doc = PdfStructure::new("1.7");
+    let stream1 = "BT\n/F1 12 Tf\n(Hello ) Tj\n/Span << /CodernicSlot true >> BDC\n(World) Tj\nEMC\n[(Foo) -20 (Bar)] TJ\nET";
+    doc.add_object(PdfStreamObject::new(ObjectId::new(4, 0), stream1, false));
+    let stream2 = "BT\n(Second Page) Tj\nET";
+    doc.add_object(PdfStreamObject::new(ObjectId::new(7, 0), stream2, false));
+    doc
+}
+
+#[test]
+fn test_deserializer_extracts_tj_tj_array_and_bdc_tags() {
+    let mut d = build_sample_pdf();
+    assert_eq(d.find_object(ObjectId::new(4, 0)).is_some(), true);
+    assert_eq(d.replace_object_content(ObjectId::new(7, 0), "BT\n(Updated) Tj\nET", true), true);
+    let res = PdfDeserializer::deserialize(build_sample_pdf());
+    assert_eq(res.is_ok(), true);
+    let out = res.unwrap_or(DeserializeOutcome { structure: PdfStructure::new("1.4"), slots: Vec::<DataSlot>::new() });
+    assert_eq(out.slots.len(), 4);
+    let s0 = out.slots.get(0);
+    assert_eq(s0.content, "Hello ");
+    assert_eq(s0.is_tagged, false);
+    assert_eq(s0.object_id.obj_num, 4);
+    let s1 = out.slots.get(1);
+    assert_eq(s1.content, "World");
+    assert_eq(s1.is_tagged, true);
+    let s2 = out.slots.get(2);
+    assert_eq(s2.content, "FooBar");
+    assert_eq(s2.is_tagged, false);
+    let s3 = out.slots.get(3);
+    assert_eq(s3.content, "Second Page");
+    assert_eq(s3.object_id.obj_num, 7);
+}
+
+#[test]
+fn test_serializer_reverse_order_injection_and_bdc_wrapping() {
+    let doc = build_sample_pdf();
+    let dec = PdfDeserializer::deserialize(doc).unwrap_or(DeserializeOutcome { structure: PdfStructure::new("1.4"), slots: Vec::<DataSlot>::new() });
+    let mut modified = Vec::<DataSlot>::new();
+    let mut s0 = dec.slots.get(0);
+    s0.content = "Salut ";
+    modified.push(s0);
+    modified.push(dec.slots.get(1));
+    let mut s2 = dec.slots.get(2);
+    s2.content = "BazQux";
+    modified.push(s2);
+    let ser = PdfSerializer::serialize(dec.structure, modified);
+    assert_eq(ser.is_ok(), true);
+    let updated_doc = ser.unwrap_or(PdfStructure::new("1.4"));
+    let re_dec = PdfDeserializer::deserialize(updated_doc).unwrap_or(DeserializeOutcome { structure: PdfStructure::new("1.4"), slots: Vec::<DataSlot>::new() });
+    assert_eq(re_dec.slots.len(), 4);
+    assert_eq(re_dec.slots.get(0).content, "Salut ");
+    assert_eq(re_dec.slots.get(0).is_tagged, true);
+    assert_eq(re_dec.slots.get(1).content, "World");
+    assert_eq(re_dec.slots.get(2).content, "BazQux");
+    assert_eq(re_dec.slots.get(2).is_tagged, true);
+}
+
+#[test]
+fn test_heuristic_stitcher_grouping_and_padding_and_utf8() {
+    let stitcher = HeuristicStitcher::new();
+    let empty_slots = Vec::<DataSlot>::new();
+    let empty_groups = stitcher.stitch(empty_slots);
+    assert_eq(empty_groups.len(), 0);
+    let mut slots = Vec::<DataSlot>::new();
+    slots.push(DataSlot::new(ObjectId::new(1, 0), 0, "Caf", false));
+    slots.push(DataSlot::new(ObjectId::new(1, 0), 1, "é!", false));
+    slots.push(DataSlot::new(ObjectId::new(2, 0), 0, "ABCD", false));
+    let mut groups = stitcher.stitch(slots);
+    assert_eq(groups.len(), 2);
+    let mut g0 = groups.remove(0);
+    let mut g1 = groups.remove(0);
+    assert_eq(g0.full_text, "Café!");
+    assert_eq(g1.full_text, "ABCD");
+    assert_eq(g0.to_json().stringify().contains("Café!"), true);
+    g0.full_text = "Thé!!";
+    g1.full_text = "XY";
+    let mut edited = Vec::<StitchedGroup>::new();
+    edited.push(g0);
+    edited.push(g1);
+    let unstitched = stitcher.unstitch(edited);
+    assert_eq(unstitched.len(), 3);
+    assert_eq(unstitched.get(0).content, "Thé");
+    assert_eq(unstitched.get(1).content, "!!");
+    assert_eq(unstitched.get(2).content, "XY  ");
+}
+
+#[test]
+fn test_service_end_to_end_pipeline_and_edge_cases() {
+    let mut store = InMemoryPdfStore::new();
+    let stitcher = HeuristicStitchingAdapter::new();
+    let strat = stitcher.active_strategy();
+    assert_eq(strat.label(), "text");
+    assert_eq(PdfStrategyKind::Graphics.supports_slots(), false);
+    assert_eq(PdfStrategyKind::from_label("metadata").is_some(), true);
+    let sample = build_sample_pdf();
+    store.seed_structure("input.pdf", &sample);
+    let mut svc = PdfSdService::wire(&mut store, &stitcher);
+    let missing_res = svc.extract_pdf_structure("missing.pdf", "struct.pdf");
+    assert_eq(missing_res.is_err(), true);
+    let json_slots = svc.extract_pdf_structure("input.pdf", "struct.pdf").unwrap_or("");
+    assert_eq(json_slots.contains("Hello "), true);
+    let mut groups = svc.stitch_extracted(json_slots).unwrap_or(Vec::<StitchedGroup>::new());
+    assert_eq(groups.len(), 2);
+    let g0 = groups.remove(0);
+    let mut g1 = groups.remove(0);
+    g1.full_text = "UpdatedPage";
+    let mut next_groups = Vec::<StitchedGroup>::new();
+    next_groups.push(g0);
+    next_groups.push(g1);
+    let new_json = svc.unstitch_for_injection(next_groups);
+    let inj = svc.inject_pdf_data("struct.pdf", new_json, "output.pdf");
+    assert_eq(inj.is_ok(), true);
+    let final_json = svc.extract_pdf_structure("output.pdf", "struct2.pdf").unwrap_or("");
+    assert_eq(final_json.contains("UpdatedPage"), true);
+    assert_eq(svc.inject_pdf_data("struct.pdf", "not-json", "bad.pdf").is_err(), true);
+    assert_eq(store.exists("struct.pdf"), true);
+    assert_eq(store.exists("output.pdf"), true);
+    assert_eq(decode_pdf_literal_string("(a\\(b\\)c\\\\d)"), "a(b)c\\d");
+}
